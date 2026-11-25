@@ -28,6 +28,18 @@ export function isLearningsEnabled(): boolean {
   return process.env.LEARNINGS_ENABLED === "true";
 }
 
+/**
+ * Modelo del AI Gateway que genera los insights. Tiene que soportar tool-use y
+ * structured output. Default: Inkling 2 Mini, disponible en el free tier del
+ * Gateway (Sonnet 5 exige créditos cargados). Se puede pisar con LEARNINGS_MODEL
+ * sin tocar código.
+ */
+const DEFAULT_LEARNINGS_MODEL = "thinkingmachines/inkling-2-mini";
+
+function learningsModel(): string {
+  return process.env.LEARNINGS_MODEL?.trim() || DEFAULT_LEARNINGS_MODEL;
+}
+
 export type CampaignLearningsInput = {
   campaignName: string;
   spend: number;
@@ -113,7 +125,7 @@ export async function generateCampaignLearnings(
   const { productId, ...campaignData } = input;
 
   const agent = new ToolLoopAgent({
-    model: "anthropic/claude-sonnet-5",
+    model: learningsModel(),
     output: Output.object({ schema: InsightSchema }),
     instructions: INSTRUCTIONS,
     tools: learningsTools,
