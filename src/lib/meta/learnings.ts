@@ -1,23 +1,25 @@
 import "server-only";
 import { ToolLoopAgent, Output, tool, isStepCount } from "ai";
+import {
+  InsightSchema,
+  MAX_INSIGHTS,
+  MIN_INSIGHTS,
+  normalizeInsights,
+  type CampaignInsight,
+} from "@/lib/meta/learnings-schema";
 import { z } from "zod";
 import { getCustomerSegments, getRetention, getProductAffinity } from "@/lib/meta/customer-insights";
 
-const InsightSchema = z.object({
-  insights: z
-    .array(
-      z.object({
-        title: z.string().describe("Título corto del insight, 3 a 6 palabras."),
-        detail: z
-          .string()
-          .describe("Una oración que explica el insight y cita el número que lo respalda."),
-      }),
-    )
-    .min(3)
-    .max(5),
-});
+export type { CampaignInsight } from "@/lib/meta/learnings-schema";
 
-export type CampaignInsight = z.infer<typeof InsightSchema>["insights"][number];
+/** Modelo del AI Gateway de Vercel. Se puede cambiar por entorno sin tocar código. */
+const DEFAULT_MODEL = "anthropic/claude-sonnet-5";
+function learningsModel(): string {
+  return process.env.LEARNINGS_MODEL?.trim() || DEFAULT_MODEL;
+}
+
+/** Pasos en los que el agente puede consultar herramientas; después tiene que responder. */
+const MAX_TOOL_STEPS = 3;
 
 /**
  * Feature flag de despliegue: el código de Learnings viaja con cada deploy,
@@ -55,7 +57,7 @@ Si una herramienta te avisa que la campaña no tiene producto vinculado o no hay
 
 "realRoas" es el retorno calculado con ventas reales de la tienda (ingreso real / gasto), a diferencia de "metaRoas" que es el que reporta la atribución propia de Meta (puede sobreestimar). Si "realRoas" es null, no hay suficientes ventas vinculadas todavía para calcularlo — no lo menciones como si fuera cero.
 
-Escribí entre 3 y 5 insights accionables en español rioplatense, tono directo y práctico (nada de relleno genérico tipo "es importante monitorear"). Cada insight tiene que:
+Escribí entre ${MIN_INSIGHTS} y ${MAX_INSIGHTS} insights accionables (nunca más de ${MAX_INSIGHTS}) en español rioplatense, tono directo y práctico (nada de relleno genérico tipo "es importante monitorear"). Cada insight tiene que:
 - Basarse ÚNICAMENTE en los números de la campaña y en lo que devuelvan tus herramientas — nunca inventes datos, tendencias externas o benchmarks que no estén ahí.
 - Nombrar un número concreto (porcentaje, segmento, monto) en el "detail".
 - Si metaRoas y realRoas difieren mucho, señalalo como uno de los insights.
@@ -113,11 +115,14 @@ export async function generateCampaignLearnings(
   const { productId, ...campaignData } = input;
 
   const agent = new ToolLoopAgent({
-    model: "anthropic/claude-sonnet-5",
+    model: learningsModel(),
     output: Output.object({ schema: InsightSchema }),
     instructions: INSTRUCTIONS,
     tools: learningsTools,
-    stopWhen: isStepCount(6),
+    // La salida estructurada cuenta como un paso más: se reserva el último para
+    // ella sacándole las herramientas, así el loop nunca termina sin respuesta.
+    stopWhen: isStepCount(MAX_TOOL_STEPS + 1),
+    prepareStep: ({ stepNumber }) => (stepNumber >= MAX_TOOL_STEPS ? { activeTools: [] } : {}),
     toolsContext: {
       segmentacionClientes: { productId },
       retencionClientes: { productId },
@@ -128,5 +133,9 @@ export async function generateCampaignLearnings(
   const { output } = await agent.generate({
     prompt: `Datos reales de esta campaña, últimos 7 días de gasto/alcance y 30 días de demografía:\n\n${JSON.stringify(campaignData, null, 2)}`,
   });
-  return output.insights;
+  const insights = normalizeInsights(output.insights);
+  if (insights.length === 0) {
+    throw new Error("El modelo no devolvió insights para esta campaña.");
+  }
+  return insights;
 }
