@@ -5,6 +5,27 @@ import { getActiveCampaigns, getCampaignDemographics } from "@/lib/meta/insights
 import { generateCampaignLearnings, isLearningsEnabled } from "@/lib/meta/learnings";
 import { getLinkedProductId, getRealRevenueByMetaCampaignId } from "@/lib/queries";
 
+// El agente hace hasta 4 llamadas al modelo más las consultas a Supabase.
+export const maxDuration = 120;
+
+/** Traduce el error del SDK a algo que el usuario pueda accionar; el detalle va al log. */
+function learningsErrorMessage(e: unknown): string {
+  const name = e instanceof Error ? e.name : "";
+  if (name === "GatewayAuthenticationError") {
+    return "Falta configurar la clave del AI Gateway (AI_GATEWAY_API_KEY).";
+  }
+  if (name === "GatewayRateLimitError") {
+    return "El servicio de IA está saturado. Probá de nuevo en un minuto.";
+  }
+  if (name === "GatewayModelNotFoundError") {
+    return "El modelo de IA configurado no existe en el AI Gateway.";
+  }
+  if (name.startsWith("Gateway") || name.startsWith("AI_")) {
+    return "El modelo de IA no pudo generar los insights. Probá de nuevo.";
+  }
+  return e instanceof Error ? e.message : "No se pudieron generar los insights";
+}
+
 export async function POST(req: NextRequest) {
   if (!isLearningsEnabled()) {
     return NextResponse.json({ ok: false, error: "No encontrado" }, { status: 404 });
@@ -62,7 +83,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ ok: true, insights });
   } catch (e) {
-    const msg = e instanceof Error ? e.message : "No se pudieron generar los insights";
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
+    console.error("[meta/learnings]", e);
+    return NextResponse.json({ ok: false, error: learningsErrorMessage(e) }, { status: 500 });
   }
 }
